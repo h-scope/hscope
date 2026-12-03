@@ -39,7 +39,7 @@ from g_python.hpacket import HPacket
 extension_info = {
     "title": "Translator",
     "description": "Translates chat into English, and what you say into any language",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "author": "hscope",
 }
 # use_click_trigger: hscope shows an "Open" button that opens our window.
@@ -345,8 +345,13 @@ class TranslatorWindow:
         self.picker = ttk.Combobox(row, textvariable=self.language, values=list(LANGUAGES), state="readonly",
                                    width=22, height=15, font=("Verdana", 9))
         self.picker.pack(side="left", padx=6)
-        self.picker.bind("<<ComboboxSelected>>", lambda _: self.language_picked())
-        self.picker.bind("<Key>", self.jump)
+        self.picker.bind("<<ComboboxSelected>>", lambda _: (self.language_picked(), setattr(self, "typed", "")))
+        self.picker.bind("<Key>", self.jump_closed)
+        # Keys typed while the list is open go to its listbox, so listen there too.
+        self.typed, self.typed_at = "", 0.0
+        self.listbox = self.picker.tk.call("ttk::combobox::PopdownWindow", str(self.picker)) + ".f.l"
+        on_key = self.root.register(self.jump_open)
+        self.picker.tk.call("bind", self.listbox, "<Key>", 'if {"[%s %%A]" == "break"} break' % on_key)
 
         tk.Label(body, text="Chat text is sent to Google Translate.", bg=PANEL, fg=SOFT,
                  font=("Verdana", 8)).grid(row=6, column=0, sticky="w", pady=(14, 0))
@@ -370,19 +375,46 @@ class TranslatorWindow:
             save_settings()
         self.refresh()
 
-    def jump(self, event):
-        """Typing a letter picks the next language that starts with it."""
-        letter = event.char.lower()
-        if not letter.isalpha():
+    def find(self, char: str, current: int):
+        """Type-ahead like Windows lists: letters typed quickly spell the start
+        of a name ("mal" finds Malagasy); one letter again and again steps
+        through the names starting with it. Returns an index, or None."""
+        now = time.monotonic()
+        self.typed = (self.typed if now - self.typed_at < 1.0 else "") + char.lower()
+        self.typed_at = now
+        names = [n.lower() for n in LANGUAGES]
+        if len(set(self.typed)) == 1:  # the same letter: step to the next one
+            prefix, start = self.typed[0], current + 1
+        else:
+            prefix, start = self.typed, current
+        order = list(range(start, len(names))) + list(range(0, start))
+        return next((i for i in order if names[i].startswith(prefix)), None)
+
+    def jump_closed(self, event):
+        """A letter typed on the closed list picks the language."""
+        if len(event.char) != 1 or not event.char.isalpha():
             return None
         names = list(LANGUAGES)
-        matches = [n for n in names if n.lower().startswith(letter)]
-        if not matches:
-            return "break"
         current = self.language.get()
-        later = [n for n in matches if names.index(n) > names.index(current)] if current in names else []
-        self.language.set((later or matches)[0])
-        self.language_picked()
+        found = self.find(event.char, names.index(current) if current in names else -1)
+        if found is not None:
+            self.language.set(names[found])
+            self.language_picked()
+        return "break"
+
+    def jump_open(self, char: str):
+        """A letter typed on the open list moves the highlight there; Enter or
+        a click picks it."""
+        if len(char) != 1 or not char.isalpha():
+            return ""
+        lb, call = self.listbox, self.picker.tk.call
+        selected = call(lb, "curselection")
+        found = self.find(char, int(selected[0]) if selected else -1)
+        if found is not None:
+            call(lb, "selection", "clear", 0, "end")
+            call(lb, "selection", "set", found)
+            call(lb, "activate", found)
+            call(lb, "see", found)
         return "break"
 
     def refresh(self):
