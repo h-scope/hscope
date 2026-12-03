@@ -1,0 +1,8 @@
+/target
+__pycache__/
+*.pyc
+# Local config and keys live in %APPDATA%\hscope, but never commit copies.
+air.toml
+proxy_key.json
+headers.json
+settings.json
