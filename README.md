@@ -62,6 +62,12 @@ The store's first extension is **Caesar**
 everything you type in chat, and its window lets you set the shift or switch
 it off.
 
+**Translator** ([source](extensions/translator/translator.py)) has two
+switches. One shows other people's chat in English when it's in another
+language. The other translates what you say into a language you pick before
+it's sent. Translations come from Google Translate, so the chat text is sent
+there.
+
 To write your own extension and publish it to the store, see
 [extensions/README.md](extensions/README.md).
 
