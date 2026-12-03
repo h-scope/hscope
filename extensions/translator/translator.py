@@ -39,7 +39,7 @@ from g_python.hpacket import HPacket
 extension_info = {
     "title": "Translator",
     "description": "Translates chat into English, and what you say into any language",
-    "version": "1.0",
+    "version": "1.0.1",
     "author": "hscope",
 }
 # use_click_trigger: hscope shows an "Open" button that opens our window.
@@ -176,6 +176,7 @@ def hold(message: HMessage, finish) -> None:
     """Block the packet now; finish(copy) translates and sends the copy later."""
     message.is_blocked = True
     copy = HPacket.from_bytes(bytes(message.packet.bytearray))
+    copy.incomplete_identifier = None  # from_bytes leaves it unset, and sending needs it
     jobs[message.direction].put(lambda: finish(copy))
 
 
