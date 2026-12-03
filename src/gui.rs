@@ -20,6 +20,7 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
 const MAX_ROWS: usize = 50_000;
+const ICON_PNG: &[u8] = include_bytes!("../assets/icon-256.png");
 
 fn main() -> eframe::Result {
     // Need admin for process-memory reads and the hosts redirect: relaunch
@@ -29,7 +30,10 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1040.0, 680.0]).with_title("hscope"),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1040.0, 680.0])
+            .with_title("hscope")
+            .with_icon(Arc::new(eframe::icon_data::from_png_bytes(ICON_PNG).unwrap_or_default())),
         ..Default::default()
     };
     eframe::run_native(
@@ -67,6 +71,7 @@ struct App {
     ext_list: Vec<ExtInfo>,
     show_ext: bool,
     scripts: Vec<PathBuf>,
+    logo: Option<egui::TextureHandle>,
 }
 
 impl App {
@@ -115,6 +120,7 @@ impl App {
             ext_list: Vec::new(),
             show_ext: false,
             scripts: hscope::extensions::installed_scripts(),
+            logo: None,
         }
     }
 
@@ -290,6 +296,15 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(habbo::BLUE).inner_margin(egui::Margin::symmetric(10, 7)).stroke(Stroke::new(1.0_f32, habbo::BLUE_DARK)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if self.logo.is_none() {
+                        if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON_PNG) {
+                            let img = egui::ColorImage::from_rgba_unmultiplied([icon.width as usize, icon.height as usize], &icon.rgba);
+                            self.logo = Some(ctx.load_texture("logo", img, egui::TextureOptions::NEAREST));
+                        }
+                    }
+                    if let Some(logo) = &self.logo {
+                        ui.image((logo.id(), egui::vec2(28.0, 28.0)));
+                    }
                     ui.label(habbo::bold("hscope", 20.0).color(Color32::WHITE));
                     ui.label(RichText::new("packet scope").color(habbo::YELLOW).size(11.0));
                     ui.add_space(12.0);

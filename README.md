@@ -1,4 +1,6 @@
-# hscope
+<p align="center"><img src="assets/logo.png" width="128" alt="hscope logo"></p>
+
+<h1 align="center">hscope</h1>
 
 hscope shows you the packets the Habbo desktop (AIR) client sends and receives,
 and runs extensions that can change them. It works like
