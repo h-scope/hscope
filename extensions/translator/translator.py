@@ -39,7 +39,7 @@ from g_python.hpacket import HPacket
 extension_info = {
     "title": "Translator",
     "description": "Translates chat into English, and what you say into any language",
-    "version": "1.0.1",
+    "version": "1.1.0",
     "author": "hscope",
 }
 # use_click_trigger: hscope shows an "Open" button that opens our window.
@@ -50,12 +50,34 @@ args = sys.argv if any(a in ("-p", "--port") for a in sys.argv) else sys.argv + 
 
 ext = Extension(extension_info, args, extension_settings, silent=True)
 
-LANGUAGES = {  # shown in the window; any Google Translate code also works from chat
-    "Arabic": "ar", "Chinese (Simplified)": "zh-CN", "Danish": "da", "Dutch": "nl",
-    "English": "en", "Finnish": "fi", "French": "fr", "German": "de", "Greek": "el",
-    "Hindi": "hi", "Indonesian": "id", "Italian": "it", "Japanese": "ja", "Korean": "ko",
-    "Norwegian": "no", "Polish": "pl", "Portuguese": "pt", "Russian": "ru", "Spanish": "es",
-    "Swedish": "sv", "Thai": "th", "Turkish": "tr", "Ukrainian": "uk", "Vietnamese": "vi",
+LANGUAGES = {  # every language Google Translate offers
+    "Afrikaans": "af", "Albanian": "sq", "Amharic": "am", "Arabic": "ar", "Armenian": "hy",
+    "Assamese": "as", "Aymara": "ay", "Azerbaijani": "az", "Bambara": "bm", "Basque": "eu",
+    "Belarusian": "be", "Bengali": "bn", "Bhojpuri": "bho", "Bosnian": "bs", "Bulgarian": "bg",
+    "Catalan": "ca", "Cebuano": "ceb", "Chichewa": "ny", "Chinese (Simplified)": "zh-CN",
+    "Chinese (Traditional)": "zh-TW", "Corsican": "co", "Croatian": "hr", "Czech": "cs",
+    "Danish": "da", "Dhivehi": "dv", "Dogri": "doi", "Dutch": "nl", "English": "en",
+    "Esperanto": "eo", "Estonian": "et", "Ewe": "ee", "Filipino": "tl", "Finnish": "fi",
+    "French": "fr", "Frisian": "fy", "Galician": "gl", "Georgian": "ka", "German": "de",
+    "Greek": "el", "Guarani": "gn", "Gujarati": "gu", "Haitian Creole": "ht", "Hausa": "ha",
+    "Hawaiian": "haw", "Hebrew": "iw", "Hindi": "hi", "Hmong": "hmn", "Hungarian": "hu",
+    "Icelandic": "is", "Igbo": "ig", "Ilocano": "ilo", "Indonesian": "id", "Irish": "ga",
+    "Italian": "it", "Japanese": "ja", "Javanese": "jw", "Kannada": "kn", "Kazakh": "kk",
+    "Khmer": "km", "Kinyarwanda": "rw", "Konkani": "gom", "Korean": "ko", "Krio": "kri",
+    "Kurdish (Kurmanji)": "ku", "Kurdish (Sorani)": "ckb", "Kyrgyz": "ky", "Lao": "lo",
+    "Latin": "la", "Latvian": "lv", "Lingala": "ln", "Lithuanian": "lt", "Luganda": "lg",
+    "Luxembourgish": "lb", "Macedonian": "mk", "Maithili": "mai", "Malagasy": "mg", "Malay": "ms",
+    "Malayalam": "ml", "Maltese": "mt", "Maori": "mi", "Marathi": "mr",
+    "Meiteilon (Manipuri)": "mni-Mtei", "Mizo": "lus", "Mongolian": "mn", "Myanmar (Burmese)": "my",
+    "Nepali": "ne", "Norwegian": "no", "Odia (Oriya)": "or", "Oromo": "om", "Pashto": "ps",
+    "Persian": "fa", "Polish": "pl", "Portuguese": "pt", "Punjabi": "pa", "Quechua": "qu",
+    "Romanian": "ro", "Russian": "ru", "Samoan": "sm", "Sanskrit": "sa", "Scots Gaelic": "gd",
+    "Sepedi": "nso", "Serbian": "sr", "Sesotho": "st", "Shona": "sn", "Sindhi": "sd",
+    "Sinhala": "si", "Slovak": "sk", "Slovenian": "sl", "Somali": "so", "Spanish": "es",
+    "Sundanese": "su", "Swahili": "sw", "Swedish": "sv", "Tajik": "tg", "Tamil": "ta",
+    "Tatar": "tt", "Telugu": "te", "Thai": "th", "Tigrinya": "ti", "Tsonga": "ts", "Turkish": "tr",
+    "Turkmen": "tk", "Twi": "ak", "Ukrainian": "uk", "Urdu": "ur", "Uyghur": "ug", "Uzbek": "uz",
+    "Vietnamese": "vi", "Welsh": "cy", "Xhosa": "xh", "Yiddish": "yi", "Yoruba": "yo", "Zulu": "zu",
 }
 CODE_NAMES = {code: name for name, code in LANGUAGES.items()}
 MAX_CHAT = 100  # Habbo cuts longer messages off
@@ -321,9 +343,10 @@ class TranslatorWindow:
         tk.Label(row, text="Translate into", bg=PANEL, fg=INK, font=("Verdana", 9)).pack(side="left")
         self.language = tk.StringVar()
         self.picker = ttk.Combobox(row, textvariable=self.language, values=list(LANGUAGES), state="readonly",
-                                   width=22, font=("Verdana", 9))
+                                   width=22, height=15, font=("Verdana", 9))
         self.picker.pack(side="left", padx=6)
         self.picker.bind("<<ComboboxSelected>>", lambda _: self.language_picked())
+        self.picker.bind("<Key>", self.jump)
 
         tk.Label(body, text="Chat text is sent to Google Translate.", bg=PANEL, fg=SOFT,
                  font=("Verdana", 8)).grid(row=6, column=0, sticky="w", pady=(14, 0))
@@ -346,6 +369,21 @@ class TranslatorWindow:
             state["language"], state["outgoing"] = LANGUAGES[self.language.get()], True
             save_settings()
         self.refresh()
+
+    def jump(self, event):
+        """Typing a letter picks the next language that starts with it."""
+        letter = event.char.lower()
+        if not letter.isalpha():
+            return None
+        names = list(LANGUAGES)
+        matches = [n for n in names if n.lower().startswith(letter)]
+        if not matches:
+            return "break"
+        current = self.language.get()
+        later = [n for n in matches if names.index(n) > names.index(current)] if current in names else []
+        self.language.set((later or matches)[0])
+        self.language_picked()
+        return "break"
 
     def refresh(self):
         for button, key, label in ((self.incoming, "incoming", "Into English"), (self.outgoing, "outgoing", "Translate")):
