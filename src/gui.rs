@@ -14,8 +14,8 @@ use hscope::hotels::{self, Settings};
 use hscope::extensions::{ExtEvent, ExtInfo, ExtensionHost};
 use hscope::headers::Dir;
 use hscope::{Event, LogEntry};
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use hscope::store;
+use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 
@@ -69,8 +69,11 @@ struct App {
     _ext_rt: Option<tokio::runtime::Runtime>,
     ext: Option<Arc<ExtensionHost>>,
     ext_list: Vec<ExtInfo>,
-    show_ext: bool,
-    scripts: Vec<PathBuf>,
+    view: View,
+    scripts: Vec<hscope::extensions::Script>,
+    ext_tab: ExtTab,
+    store: StoreState,
+    python_ok: bool,
     logo: Option<egui::TextureHandle>,
 }
 
@@ -118,9 +121,12 @@ impl App {
             _ext_rt: ext_rt,
             ext,
             ext_list: Vec::new(),
-            show_ext: false,
+            view: View::Packets,
             scripts: hscope::extensions::installed_scripts(),
             logo: None,
+            ext_tab: ExtTab::Mine,
+            store: StoreState::new(),
+            python_ok: hscope::launch::find_python().is_some(),
         }
     }
 
@@ -253,6 +259,7 @@ impl App {
     }
 
     fn drain(&mut self) {
+        self.drain_store();
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
                 // A late status from a relay that was just shut down.
@@ -332,22 +339,22 @@ impl eframe::App for App {
                     .on_hover_text("The hotel you play on. Change it while disconnected.");
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if habbo::button(ui, "Clear", habbo::GREY, habbo::INK).clicked() {
-                            self.rows.clear();
-                            self.selected = None;
-                        }
-                        let label = format!("Extensions ({})", self.ext_list.len());
-                        let (fill, edge) = if self.show_ext { (habbo::YELLOW, habbo::YELLOW_DARK) } else { (habbo::BLUE_LIGHT, habbo::BLUE_DARK) };
-                        if habbo::button(ui, &label, fill, edge).clicked() {
-                            self.show_ext = !self.show_ext;
-                            if self.show_ext {
-                                self.scripts = hscope::extensions::installed_scripts();
+                        // Right to left, so Packets ends up first.
+                        let tabs = [(View::Extensions, format!("Extensions ({})", self.ext_list.len())), (View::Packets, "Packets".to_string())];
+                        for (view, label) in tabs {
+                            let (fill, edge) = if self.view == view { (habbo::YELLOW, habbo::YELLOW_DARK) } else { (habbo::BLUE_LIGHT, habbo::BLUE_DARK) };
+                            if habbo::button(ui, &label, fill, edge).clicked() && self.view != view {
+                                self.view = view;
+                                if view == View::Extensions {
+                                    self.scripts = hscope::extensions::installed_scripts();
+                                }
                             }
                         }
                     });
                 });
             });
 
+        if self.view == View::Packets {
         egui::TopBottomPanel::top("filters")
             .frame(egui::Frame::new().fill(habbo::PANEL).inner_margin(egui::Margin::symmetric(10, 6)).stroke(Stroke::new(1.0_f32, habbo::EDGE)))
             .show(ctx, |ui| {
@@ -358,10 +365,15 @@ impl eframe::App for App {
                     ui.checkbox(&mut self.show_in, "Incoming");
                     ui.checkbox(&mut self.autoscroll, "Follow");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if habbo::small_button(ui, "Clear", habbo::GREY, habbo::INK).clicked() {
+                            self.rows.clear();
+                            self.selected = None;
+                        }
                         ui.label(RichText::new(format!("{} packets", self.rows.len())).color(habbo::INK_SOFT));
                     });
                 });
             });
+        }
 
         // Status strip: the dark Habbo toolbar.
         egui::TopBottomPanel::bottom("status")
@@ -373,6 +385,11 @@ impl eframe::App for App {
                     ui.label(RichText::new(&self.status).color(Color32::WHITE));
                 });
             });
+
+        if self.view == View::Extensions {
+            self.extensions_panel(ctx);
+            return;
+        }
 
         // Detail pane for the selected packet.
         if let Some(sel) = self.selected {
@@ -399,10 +416,6 @@ impl eframe::App for App {
                         });
                     });
             }
-        }
-
-        if self.show_ext {
-            self.extensions_panel(ctx);
         }
 
         // The packet log, as chat bubbles over a sky-blue "room".
@@ -449,91 +462,357 @@ impl eframe::App for App {
 
 impl App {
     fn extensions_panel(&mut self, ctx: &egui::Context) {
-        egui::SidePanel::right("extensions")
-            .resizable(true)
-            .default_width(330.0)
-            .frame(egui::Frame::new().fill(habbo::PANEL).inner_margin(egui::Margin::same(8)).stroke(Stroke::new(1.0_f32, habbo::EDGE)))
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(habbo::ROOM).inner_margin(egui::Margin::symmetric(16, 12)))
             .show(ctx, |ui| {
+                ui.set_max_width(720.0);
                 habbo::title_bar(ui, "Extensions");
-                ui.add_space(2.0);
-                match &self.ext {
-                    Some(ext) => ui.label(
-                        RichText::new(format!("G-Python / G-Earth compatible, port {}", ext.port())).color(habbo::INK_SOFT).size(11.0),
-                    ),
-                    None => ui.label(RichText::new("Extension server not running (is port 9092 in use?)").color(habbo::RED_DARK)),
-                };
-                ui.add_space(6.0);
-
-                ui.label(habbo::bold("Running", 13.0));
-                if self.ext_list.is_empty() {
-                    ui.label(RichText::new("None yet. Run one below, or start your own with -p 9092.").color(habbo::INK_SOFT).size(11.0));
-                }
-                let mut click = None;
-                let mut stop = None;
-                for e in &self.ext_list {
-                    habbo::card(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(habbo::bold(&e.title, 13.0));
-                            ui.label(RichText::new(format!("v{} by {}", e.version, e.author)).color(habbo::INK_SOFT).size(11.0));
-                        });
-                        if !e.description.is_empty() {
-                            ui.label(&e.description);
-                        }
-                        ui.horizontal(|ui| {
-                            if e.click_trigger && habbo::small_button(ui, "Open", habbo::BLUE_LIGHT, habbo::BLUE_DARK).clicked() {
-                                click = Some(e.id);
-                            }
-                            if habbo::small_button(ui, "Stop", habbo::RED, habbo::RED_DARK).clicked() {
-                                stop = Some(e.id);
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
-                }
-                if let Some(ext) = &self.ext {
-                    if let Some(id) = click {
-                        ext.click(id);
-                    }
-                    if let Some(id) = stop {
-                        ext.disconnect(id);
-                    }
-                }
-                ui.add_space(6.0);
-
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(habbo::bold("Installed", 13.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if habbo::small_button(ui, "Open folder", habbo::GREY, habbo::INK).clicked() {
-                            let dir = hscope::extensions::extension_dirs().remove(0);
-                            let _ = std::fs::create_dir_all(&dir);
-                            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
-                        }
-                        if habbo::small_button(ui, "Refresh", habbo::GREY, habbo::INK).clicked() {
-                            self.scripts = hscope::extensions::installed_scripts();
-                        }
-                    });
-                });
-                let mut launch = None;
-                habbo::card(ui, |ui| {
-                    if self.scripts.is_empty() {
-                        ui.label(RichText::new("No scripts in %APPDATA%\\hscope\\extensions or .\\extensions").color(habbo::INK_SOFT).size(11.0));
-                    }
-                    for script in &self.scripts {
-                        ui.horizontal(|ui| {
-                            if habbo::small_button(ui, "Run", habbo::GREEN, habbo::GREEN_DARK).clicked() {
-                                launch = Some(script.clone());
+                    for (tab, label) in [(ExtTab::Mine, "My extensions"), (ExtTab::Store, "Store")] {
+                        let on = self.ext_tab == tab;
+                        let (fill, edge) = if on { (habbo::BLUE, habbo::BLUE_DARK) } else { (habbo::GREY, habbo::INK) };
+                        if habbo::small_button(ui, label, fill, edge).clicked() && !on {
+                            self.ext_tab = tab;
+                            if tab == ExtTab::Store && self.store.listings.is_none() {
+                                self.refresh_store();
                             }
-                            let name = script.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                            ui.label(name).on_hover_text(script.display().to_string());
-                        });
+                        }
                     }
                 });
-                if let (Some(script), Some(ext)) = (launch, &self.ext) {
-                    if let Err(e) = ext.launch(&script) {
-                        self.status = format!("could not start {}: {e:#}", script.display());
+                ui.add_space(6.0);
+                if self.ext.is_none() {
+                    ui.label(RichText::new("Extensions are unavailable: port 9092 is in use (is G-Earth running?)").color(habbo::RED_DARK));
+                    return;
+                }
+                if !self.python_ok {
+                    habbo::card(ui, |ui| {
+                        ui.label(habbo::bold("Extensions need Python", 12.0));
+                        ui.label(RichText::new("Install Python 3, then come back here.").size(11.0));
+                        ui.horizontal(|ui| {
+                            if habbo::small_button(ui, "Get Python", habbo::GREEN, habbo::GREEN_DARK).clicked() {
+                                hscope::launch::open_url("https://www.python.org/downloads/");
+                            }
+                            if habbo::small_button(ui, "Check again", habbo::GREY, habbo::INK).clicked() {
+                                self.python_ok = hscope::launch::find_python().is_some();
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+                egui::ScrollArea::vertical().id_salt("extpanel").auto_shrink([false, false]).show(ui, |ui| match self.ext_tab {
+                    ExtTab::Mine => self.mine_tab(ui),
+                    ExtTab::Store => self.store_tab(ui),
+                });
+            });
+        self.store_dialog(ctx);
+    }
+
+    fn mine_tab(&mut self, ui: &mut egui::Ui) {
+        ui.label(habbo::bold("Running", 13.0));
+        if self.ext_list.is_empty() {
+            ui.label(RichText::new("Nothing running. Start one below.").color(habbo::INK_SOFT).size(11.0));
+        }
+        let mut click = None;
+        let mut stop = None;
+        for e in &self.ext_list {
+            habbo::card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(habbo::bold(&e.title, 13.0));
+                    ui.label(RichText::new(format!("v{} by {}", e.version, e.author)).color(habbo::INK_SOFT).size(11.0));
+                });
+                if !e.description.is_empty() {
+                    ui.label(&e.description);
+                }
+                ui.horizontal(|ui| {
+                    if e.click_trigger && habbo::small_button(ui, "Open", habbo::BLUE_LIGHT, habbo::BLUE_DARK).clicked() {
+                        click = Some(e.id);
                     }
+                    if habbo::small_button(ui, "Stop", habbo::RED, habbo::RED_DARK).clicked() {
+                        stop = Some(e.id);
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        }
+        if let Some(ext) = &self.ext {
+            if let Some(id) = click {
+                ext.click(id);
+            }
+            if let Some(id) = stop {
+                ext.disconnect(id);
+            }
+        }
+        ui.add_space(6.0);
+
+        ui.horizontal(|ui| {
+            ui.label(habbo::bold("Installed", 13.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if habbo::small_button(ui, "Open folder", habbo::GREY, habbo::INK).clicked() {
+                    let dir = hscope::extensions::extension_dirs().remove(0);
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                }
+                if habbo::small_button(ui, "Refresh", habbo::GREY, habbo::INK).clicked() {
+                    self.scripts = hscope::extensions::installed_scripts();
                 }
             });
+        });
+        let running: HashSet<String> = self.ext_list.iter().filter_map(|e| e.file.clone()).collect();
+        let mut launch = None;
+        habbo::card(ui, |ui| {
+            if self.scripts.is_empty() {
+                ui.label(RichText::new("No extensions yet. Get some from the Store tab.").color(habbo::INK_SOFT).size(11.0));
+            }
+            for script in &self.scripts {
+                ui.horizontal(|ui| {
+                    let is_running = running.contains(&script.path.display().to_string());
+                    if is_running {
+                        ui.label(RichText::new("running").color(habbo::GREEN_DARK).size(11.0));
+                    } else if habbo::small_button(ui, "Run", habbo::GREEN, habbo::GREEN_DARK).clicked() {
+                        launch = Some(script.clone());
+                    }
+                    ui.label(&script.name).on_hover_text(script.path.display().to_string());
+                    if let Some(meta) = &script.store {
+                        ui.label(RichText::new(format!("v{}", meta.version)).color(habbo::INK_SOFT).size(11.0));
+                    }
+                });
+            }
+        });
+        if let (Some(script), Some(ext)) = (launch, &self.ext) {
+            if let Err(e) = ext.launch(&script.path) {
+                self.status = format!("could not start {}: {e:#}", script.name);
+            }
+        }
+    }
+
+    fn store_tab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Reviewed extensions you can install with one click.").color(habbo::INK_SOFT).size(11.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !self.store.loading && habbo::small_button(ui, "Refresh", habbo::GREY, habbo::INK).clicked() {
+                    self.refresh_store();
+                }
+            });
+        });
+        ui.add_space(4.0);
+        if self.store.loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading the store...");
+            });
+        }
+        let listings = match &self.store.listings {
+            Some(Ok(l)) => l.clone(),
+            Some(Err(e)) => {
+                ui.label(RichText::new(format!("Could not load the store: {e}")).color(habbo::RED_DARK));
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        for l in &listings {
+            let installed = store::installed(&l.id);
+            let busy = self.store.busy.contains(&l.id);
+            habbo::card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(habbo::bold(&l.name, 13.0));
+                    ui.label(RichText::new(format!("v{} by {}", l.version, l.author)).color(habbo::INK_SOFT).size(11.0));
+                });
+                ui.label(&l.description);
+                ui.horizontal(|ui| {
+                    if busy {
+                        ui.spinner();
+                        ui.label(RichText::new("working...").size(11.0));
+                    } else {
+                        match &installed {
+                            None => {
+                                if habbo::small_button(ui, "Install", habbo::GREEN, habbo::GREEN_DARK).clicked() {
+                                    self.store.confirm = Some(Confirm::Install(l.clone()));
+                                }
+                            }
+                            Some(m) => {
+                                if m.version != l.version {
+                                    if habbo::small_button(ui, &format!("Update to v{}", l.version), habbo::YELLOW, habbo::YELLOW_DARK).clicked() {
+                                        self.store.confirm = Some(Confirm::Install(l.clone()));
+                                    }
+                                } else {
+                                    ui.label(RichText::new("Installed").color(habbo::GREEN_DARK).size(11.0));
+                                }
+                                if habbo::small_button(ui, "Remove", habbo::RED, habbo::RED_DARK).clicked() {
+                                    self.store.confirm = Some(Confirm::Remove { id: l.id.clone(), name: l.name.clone() });
+                                }
+                            }
+                        }
+                    }
+                    if let Some(home) = &l.homepage {
+                        if habbo::small_button(ui, "Details", habbo::GREY, habbo::INK).clicked() {
+                            hscope::launch::open_url(home);
+                        }
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        }
+        if matches!(&self.store.listings, Some(Ok(l)) if l.is_empty()) {
+            ui.label(RichText::new("The store is empty right now.").color(habbo::INK_SOFT));
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Made an extension?").size(11.0));
+            if habbo::small_button(ui, "Publish it", habbo::BLUE_LIGHT, habbo::BLUE_DARK).clicked() {
+                hscope::launch::open_url(store::STORE_PAGE);
+            }
+        });
+    }
+
+    fn refresh_store(&mut self) {
+        self.store.loading = true;
+        self.python_ok = hscope::launch::find_python().is_some();
+        let tx = self.store.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(StoreMsg::Index(store::fetch_index().map_err(|e| format!("{e:#}"))));
+        });
+    }
+
+    /// The confirmation shown before installing, updating or removing.
+    fn store_dialog(&mut self, ctx: &egui::Context) {
+        let Some(confirm) = self.store.confirm.clone() else { return };
+        let mut decision = None;
+        let title = match &confirm {
+            Confirm::Install(l) if store::installed(&l.id).is_some() => format!("Update {}", l.name),
+            Confirm::Install(l) => format!("Install {}", l.name),
+            Confirm::Remove { name, .. } => format!("Remove {name}"),
+        };
+        egui::Window::new(title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(340.0)
+            .show(ctx, |ui| {
+                match &confirm {
+                    Confirm::Install(l) => {
+                        ui.label(habbo::bold(format!("{} v{}", l.name, l.version), 13.0));
+                        ui.label(RichText::new(format!("by {}", l.author)).color(habbo::INK_SOFT));
+                        ui.add_space(4.0);
+                        ui.label(&l.description);
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Extensions are programs that run on your computer. This one was reviewed for the hscope store \
+                                 and runs without administrator rights. Only install extensions you trust.",
+                            )
+                            .size(11.0)
+                            .color(habbo::INK_SOFT),
+                        );
+                    }
+                    Confirm::Remove { name, .. } => {
+                        ui.label(format!("{name} and its settings will be deleted from this computer."));
+                    }
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let (label, fill, edge) = match &confirm {
+                        Confirm::Install(_) => ("Install", habbo::GREEN, habbo::GREEN_DARK),
+                        Confirm::Remove { .. } => ("Remove", habbo::RED, habbo::RED_DARK),
+                    };
+                    if habbo::button(ui, label, fill, edge).clicked() {
+                        decision = Some(true);
+                    }
+                    if habbo::button(ui, "Cancel", habbo::GREY, habbo::INK).clicked() {
+                        decision = Some(false);
+                    }
+                });
+            });
+        match decision {
+            Some(true) => {
+                self.store.confirm = None;
+                self.run_store_action(confirm);
+            }
+            Some(false) => self.store.confirm = None,
+            None => {}
+        }
+    }
+
+    fn run_store_action(&mut self, action: Confirm) {
+        let id = match &action {
+            Confirm::Install(l) => l.id.clone(),
+            Confirm::Remove { id, .. } => id.clone(),
+        };
+        // It can't be replaced or deleted while it runs.
+        if let Some(ext) = &self.ext {
+            ext.stop_under(&store::install_root().join(&id));
+        }
+        self.store.busy.insert(id.clone());
+        let tx = self.store.tx.clone();
+        std::thread::spawn(move || {
+            let (name, what, result) = match action {
+                Confirm::Install(l) => {
+                    let what = if store::installed(&l.id).is_some() { "updated" } else { "installed" };
+                    (l.name.clone(), what, store::install(&l))
+                }
+                Confirm::Remove { id, name } => (name, "removed", store::uninstall(&id)),
+            };
+            let _ = tx.send(StoreMsg::Done { id, name, what, result: result.map_err(|e| format!("{e:#}")) });
+        });
+    }
+
+    fn drain_store(&mut self) {
+        while let Ok(msg) = self.store.rx.try_recv() {
+            match msg {
+                StoreMsg::Index(r) => {
+                    self.store.loading = false;
+                    self.store.listings = Some(r);
+                }
+                StoreMsg::Done { id, name, what, result } => {
+                    self.store.busy.remove(&id);
+                    self.scripts = hscope::extensions::installed_scripts();
+                    self.status = match result {
+                        Ok(()) if what == "removed" => format!("{name} removed"),
+                        Ok(()) => format!("{name} {what}. Start it from My extensions"),
+                        Err(e) => format!("{name} was not {what}: {e}"),
+                    };
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Extensions,
+    Packets,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExtTab {
+    Mine,
+    Store,
+}
+
+#[derive(Clone)]
+enum Confirm {
+    Install(store::Listing),
+    Remove { id: String, name: String },
+}
+
+enum StoreMsg {
+    Index(Result<Vec<store::Listing>, String>),
+    Done { id: String, name: String, what: &'static str, result: Result<(), String> },
+}
+
+struct StoreState {
+    listings: Option<Result<Vec<store::Listing>, String>>,
+    loading: bool,
+    busy: HashSet<String>,
+    confirm: Option<Confirm>,
+    tx: Sender<StoreMsg>,
+    rx: Receiver<StoreMsg>,
+}
+
+impl StoreState {
+    fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self { listings: None, loading: false, busy: HashSet::new(), confirm: None, tx, rx }
     }
 }
 

@@ -8,8 +8,10 @@ and runs extensions that can change them. It works like
 extensions.
 
 - **Live packet log.** Every packet in both directions, named and decoded.
-- **Extensions.** G-Python extensions can watch, edit, block and send packets.
-  Extensions can have their own window.
+- **Extension store.** Install reviewed extensions with one click. They can
+  watch, edit, block and send packets, and can have their own window.
+- **Your own extensions.** hscope runs G-Python scripts, the same kind G-Earth
+  runs.
 - **Packet names stay current.** When the Habbo client updates, hscope fetches
   the matching names from [Sulek](https://sulek.dev) automatically.
 - **No setup.** Pick your hotel, click Connect and start the game.
@@ -22,8 +24,8 @@ extensions.
 
 - Windows 10 or 11
 - The Habbo desktop client, installed through the Habbo Launcher
-- [Python 3](https://www.python.org/downloads/) with G-Python, but only if you
-  want to use extensions: `pip install g-python`
+- [Python 3](https://www.python.org/downloads/), if you want to use
+  extensions. hscope installs everything else each extension needs.
 
 ## Getting started
 
@@ -34,8 +36,8 @@ extensions.
 3. Click **Connect**.
 4. Start Habbo from the Habbo Launcher.
 
-Once you enter a room, the status bar shows **"decrypting"** and packets in
-both directions appear in the log. Click a packet to see its contents.
+Once you enter a room, the status bar shows **"decrypting"**. The **Packets**
+tab then shows packets in both directions. Click a packet to see its contents.
 
 When you click **Disconnect** or close hscope, it removes the hosts-file entry
 and stops any running extensions. If hscope crashes while connected, open it
@@ -44,17 +46,24 @@ game can't connect without hscope.
 
 ## Extensions
 
-Click **Extensions** to open the panel, then:
+On the **Extensions** tab:
 
-- Click **Open folder** and put an extension's `.py` file there.
-- Click **Run** to start an extension. Click **Open** to show its window, if it
-  has one.
+- **Store** lists extensions that were reviewed for
+  [the hscope store](https://github.com/h-scope/hscope-store). Click
+  **Install**, then start the extension from **My extensions**.
+- **My extensions** shows what's installed and what's running. Click **Run** to
+  start an extension, and **Open** to show its window if it has one.
 
-hscope includes an example, [`extensions/caesar`](extensions/caesar/caesar.py).
-It applies a Caesar cipher to everything you type in chat, and its window lets
-you set the shift or switch it off.
+Extensions run without administrator rights, even though hscope itself has
+them. Clicking **Disconnect** stops all running extensions.
 
-To write your own extensions, see [extensions/README.md](extensions/README.md).
+The store's first extension is **Caesar**
+([source](extensions/caesar/caesar.py)). It applies a Caesar cipher to
+everything you type in chat, and its window lets you set the shift or switch
+it off.
+
+To write your own extension and publish it to the store, see
+[extensions/README.md](extensions/README.md).
 
 ## Building from source
 

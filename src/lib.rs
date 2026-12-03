@@ -9,6 +9,7 @@ pub mod expr;
 pub mod extensions;
 pub mod headers;
 pub mod hotels;
+pub mod launch;
 #[cfg(windows)]
 pub mod hosts;
 pub mod lockon;
@@ -17,6 +18,7 @@ pub mod memscan;
 pub mod packet;
 #[cfg(windows)]
 pub mod relay;
+pub mod store;
 pub mod sulek;
 
 /// A logged packet, either direction, with the moment it was seen.

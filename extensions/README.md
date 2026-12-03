@@ -7,15 +7,19 @@ G-Earth uses.
 
 ## Using extensions
 
-1. Install Python, then install G-Python once: `pip install g-python`
-2. In hscope, click **Extensions**, then **Open folder**. Put the extension's
-   `.py` file there. An extension can also be a folder with `<folder>.py` or
-   `main.py` inside it.
-3. Click **Refresh**, then **Run** next to the extension.
-4. If the extension has a window, click **Open** on it.
+The easiest way is the **Store** tab in hscope. It installs an extension and
+everything it needs. You only need [Python 3](https://www.python.org/downloads/).
+
+To run a script that isn't in the store:
+
+1. Install G-Python once: `pip install g-python`
+2. On the **Extensions** tab, open **My extensions** and click **Open folder**.
+   Put the `.py` file there. An extension can also be a folder with
+   `<folder>.py` or `main.py` inside it.
+3. Click **Refresh**, then **Run**.
 
 Click **Stop** to end an extension. Clicking **Disconnect** stops every
-extension that's running.
+extension that's running. Extensions always run without administrator rights.
 
 hscope keeps packet names up to date by itself. Each time it starts, and each
 time you connect, it checks your Habbo client version and downloads the
@@ -56,6 +60,13 @@ tkinter, which comes with Python. It follows these rules:
   pass requests to the window through a queue.
 - Close the window when `ext.is_closed()` becomes true. That way the extension
   quits when hscope stops it.
+
+### Publishing it
+
+To make your extension available to everyone in the Store, follow the steps in
+[the store repository](https://github.com/h-scope/hscope-store#publishing-an-extension).
+You add a short listing that points at your code, and the code is reviewed
+before it goes live.
 
 ### Good to know
 

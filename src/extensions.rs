@@ -37,6 +37,11 @@ pub const DEFAULT_PORT: u16 = 9092;
 /// How long one extension may hold a packet before it is passed on unchanged.
 const INTERCEPT_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Runs an extension script as `__main__` with its folder and its `.deps`
+/// folder (store-installed packages) on the import path. No spaces or double
+/// quotes, so it passes through any command line unharmed.
+const BOOTSTRAP: &str = "import sys,os,runpy;s=sys.argv[1];d=os.path.dirname(s);sys.path[:0]=[d,os.path.join(d,'.deps')];sys.argv=sys.argv[1:];runpy.run_path(s,run_name='__main__')";
+
 /// Largest message accepted from an extension.
 const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 
@@ -123,7 +128,7 @@ pub struct ExtensionHost {
     exts: Mutex<Vec<Arc<Conn>>>,
     game: Mutex<Option<Game>>,
     headers: Mutex<HeaderMap>,
-    launched: Mutex<HashMap<String, std::process::Child>>,
+    launched: Mutex<HashMap<String, crate::launch::Proc>>,
     sink: EventSink,
     next_id: AtomicU64,
     next_index: AtomicU64,
@@ -280,8 +285,8 @@ impl ExtensionHost {
             // Dropping the last sender closes the writer, which closes the socket.
             c.pending.lock().unwrap().clear();
             if let Some(file) = &c.info.file {
-                if let Some(mut child) = self.launched.lock().unwrap().remove(file) {
-                    let _ = child.kill();
+                if let Some(mut p) = self.launched.lock().unwrap().remove(file) {
+                    p.kill();
                 }
             }
             self.log(format!("stopped extension \"{}\"", c.info.title));
@@ -478,6 +483,25 @@ impl ExtensionHost {
         let _ = if to_server { g.to_server.send(packet) } else { g.to_client.send(packet) };
     }
 
+    /// Stop every extension whose script lives under `dir` (before it is
+    /// updated or removed).
+    pub fn stop_under(&self, dir: &Path) {
+        let dir = std::fs::canonicalize(dir).map(strip_verbatim).unwrap_or_else(|_| dir.to_path_buf());
+        let inside = |f: &str| Path::new(f).starts_with(&dir);
+        let ids: Vec<u64> = self.list().iter().filter(|i| i.file.as_deref().is_some_and(inside)).map(|i| i.id).collect();
+        for id in ids {
+            self.disconnect(id);
+        }
+        self.launched.lock().unwrap().retain(|f, p| {
+            if inside(f) {
+                p.kill();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     /// Disconnect every extension and end every process hscope started.
     pub fn stop_all(&self) {
         let ids: Vec<u64> = self.list().iter().map(|i| i.id).collect();
@@ -489,13 +513,14 @@ impl ExtensionHost {
 
     /// Ends every extension process hscope started.
     pub fn stop_launched(&self) {
-        for (_, mut child) in self.launched.lock().unwrap().drain() {
-            let _ = child.kill();
+        for (_, mut p) in self.launched.lock().unwrap().drain() {
+            p.kill();
         }
     }
 
     /// Start a G-Python extension script, the way G-Earth does: with
-    /// `-p <port> -f <file>`. Its output goes to the extension console.
+    /// `-p <port> -f <file>`. It runs without administrator rights, with its
+    /// folder's `.deps` (packages installed from the store) importable.
     pub fn launch(&self, script: &Path) -> Result<()> {
         let port = self.port();
         if port == 0 {
@@ -505,39 +530,26 @@ impl ExtensionHost {
             .map(strip_verbatim)
             .with_context(|| format!("cannot find {}", script.display()))?;
         let file = script.display().to_string();
-        if let Some(child) = self.launched.lock().unwrap().get_mut(&file) {
-            if matches!(child.try_wait(), Ok(None)) {
+        if let Some(p) = self.launched.lock().unwrap().get_mut(&file) {
+            if p.is_running() {
                 bail!("{} is already running", script.display());
             }
         }
-        let python = std::env::var("HSCOPE_PYTHON").unwrap_or_else(|_| "python".into());
-        let mut cmd = std::process::Command::new(&python);
-        cmd.arg("-u")
-            .arg(script)
-            .args(["-p", &port.to_string(), "-f", &file])
-            .current_dir(script.parent().unwrap_or(Path::new(".")))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("starting `{python}` (set HSCOPE_PYTHON to your Python interpreter)"))?;
-        let name = script.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        for stream in [child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>), child.stderr.take().map(|s| Box::new(s) as _)].into_iter().flatten() {
-            let (sink, name) = (self.sink.clone(), name.clone());
-            std::thread::spawn(move || {
-                use std::io::BufRead;
-                for line in std::io::BufReader::new(stream).lines().map_while(Result::ok) {
-                    let _ = sink.send(Event::Ext(ExtEvent::Log(format!("[{name}] {line}"))));
-                }
-            });
-        }
-        self.launched.lock().unwrap().insert(file, child);
+        let python = crate::launch::find_python()
+            .context("Python is not installed. Get it from python.org, then try again")?;
+        let dir = script.parent().unwrap_or(Path::new("."));
+        let args = vec![
+            "-u".to_string(),
+            "-c".into(),
+            BOOTSTRAP.into(),
+            file.clone(),
+            "-p".into(),
+            port.to_string(),
+            "-f".into(),
+            file.clone(),
+        ];
+        let proc = crate::launch::spawn(&python, &args, dir)?;
+        self.launched.lock().unwrap().insert(file, proc);
         self.log(format!("launched {}", script.display()));
         Ok(())
     }
@@ -564,27 +576,50 @@ pub fn extension_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// An extension script found on disk.
+#[derive(Clone, Debug)]
+pub struct Script {
+    pub path: PathBuf,
+    /// Display name: the store name, or the file name.
+    pub name: String,
+    /// Set when it was installed from the store.
+    pub store: Option<crate::store::InstalledMeta>,
+}
+
 /// Installed extension scripts: `*.py` directly in an extensions folder, or a
-/// sub-folder holding `<folder>.py` or `main.py`.
-pub fn installed_scripts() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
+/// sub-folder holding a store install, `<folder>.py` or `main.py`.
+pub fn installed_scripts() -> Vec<Script> {
+    let mut out: Vec<Script> = Vec::new();
     for dir in extension_dirs() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for e in entries.flatten() {
             let p = e.path();
+            let file_name = p.file_name().unwrap().to_string_lossy().into_owned();
+            if file_name.starts_with('.') {
+                continue; // an install in progress, or a leftover
+            }
             if p.is_file() && p.extension().is_some_and(|x| x == "py") {
-                out.push(p);
+                out.push(Script { name: file_name, path: p, store: None });
             } else if p.is_dir() {
-                let name = p.file_name().unwrap().to_string_lossy().into_owned();
-                if let Some(s) = [format!("{name}.py"), "main.py".into()].iter().map(|f| p.join(f)).find(|f| f.is_file()) {
-                    out.push(s);
+                if let Some(meta) = crate::store::read_meta(&p) {
+                    let script = p.join(&meta.entry);
+                    if script.is_file() {
+                        out.push(Script { name: meta.name.clone(), path: script, store: Some(meta) });
+                    }
+                } else if let Some(s) = [format!("{file_name}.py"), "main.py".into()].iter().map(|f| p.join(f)).find(|f| f.is_file()) {
+                    out.push(Script { name: s.file_name().unwrap().to_string_lossy().into_owned(), path: s, store: None });
                 }
             }
         }
     }
     let mut seen = std::collections::HashSet::new();
-    out.retain(|p| seen.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
-    out.into_iter().map(|p| std::fs::canonicalize(&p).map(strip_verbatim).unwrap_or(p)).collect()
+    out.retain(|s| seen.insert(std::fs::canonicalize(&s.path).unwrap_or_else(|_| s.path.clone())));
+    for s in &mut out {
+        if let Ok(c) = std::fs::canonicalize(&s.path) {
+            s.path = strip_verbatim(c);
+        }
+    }
+    out
 }
 
 /// `\\?\C:\x` -> `C:\x`, so paths display and pass to Python cleanly.
