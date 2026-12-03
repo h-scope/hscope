@@ -4,7 +4,7 @@ Two switches, each on its own:
 
     Translate chat into English   other people's messages that aren't in
                                   English are shown in English, tagged with
-                                  their language, for example "[es] hello".
+                                  their language, for example "[Spanish] hello".
     Translate what I say          everything you say in chat is translated
                                   into the language you pick before it is sent.
 
@@ -39,7 +39,7 @@ from g_python.hpacket import HPacket
 extension_info = {
     "title": "Translator",
     "description": "Translates chat into English, and what you say into any language",
-    "version": "1.1.1",
+    "version": "1.2.0",
     "author": "hscope",
 }
 # use_click_trigger: hscope shows an "Open" button that opens our window.
@@ -79,7 +79,11 @@ LANGUAGES = {  # every language Google Translate offers
     "Turkmen": "tk", "Twi": "ak", "Ukrainian": "uk", "Urdu": "ur", "Uyghur": "ug", "Uzbek": "uz",
     "Vietnamese": "vi", "Welsh": "cy", "Xhosa": "xh", "Yiddish": "yi", "Yoruba": "yo", "Zulu": "zu",
 }
-CODE_NAMES = {code: name for name, code in LANGUAGES.items()}
+CODE_NAMES = {code.lower(): name for name, code in LANGUAGES.items()}
+
+
+def language_name(code: str) -> str:
+    return CODE_NAMES.get(code.lower(), code)
 MAX_CHAT = 100  # Habbo cuts longer messages off
 
 
@@ -220,9 +224,13 @@ def on_incoming(message: HMessage) -> None:
 
     def finish(copy: HPacket) -> None:
         result = translate(text, "en")
-        if result and not same_language(result[1], "en") and norm(result[0]) != norm(text):
+        if result:
             translation, source = result
-            copy.replace_string(10, "[{}] {}".format(source, translation) if state["show_tag"] else translation)
+            if same_language(source, "en") and any("一" <= ch <= "鿿" for ch in text):
+                source = "zh-TW"  # Google reports Traditional Chinese as English
+            if not same_language(source, "en") and norm(translation) != norm(text):
+                tag = "[{}] ".format(language_name(source)) if state["show_tag"] else ""
+                copy.replace_string(10, tag + translation)
         ext.send_to_client(copy)
 
     hold(message, finish)
@@ -260,7 +268,7 @@ def describe() -> str:
     lang = state["language"]
     return "chat into English: {}; what I say: {}".format(
         "on" if state["incoming"] else "off",
-        "into " + CODE_NAMES.get(lang, lang) if state["outgoing"] else "off")
+        "into " + language_name(lang) if state["outgoing"] else "off")
 
 
 def on_outgoing(message: HMessage, whisper: bool = False) -> None:
@@ -330,7 +338,7 @@ class TranslatorWindow:
         self.incoming = self.switch(body, lambda: self.flip("incoming"))
         self.incoming.grid(row=1, column=0, sticky="w")
         self.show_tag = tk.BooleanVar(value=state["show_tag"])
-        tk.Checkbutton(body, text="Show the language, e.g. [es]", variable=self.show_tag, bg=PANEL, fg=INK,
+        tk.Checkbutton(body, text="Show the language, e.g. [Spanish]", variable=self.show_tag, bg=PANEL, fg=INK,
                        activebackground=PANEL, font=("Verdana", 9),
                        command=lambda: set_setting("show_tag", self.show_tag.get())).grid(row=2, column=0, sticky="w", pady=(4, 0))
 
@@ -423,7 +431,7 @@ class TranslatorWindow:
             button.configure(text="{}: {}".format(label, "ON" if on else "OFF"),
                              bg=GREEN if on else RED, activebackground=GREEN_DARK if on else RED_DARK)
         lang = state["language"]
-        self.language.set(CODE_NAMES.get(lang, lang))
+        self.language.set(language_name(lang))
         self.show_tag.set(state["show_tag"])
         self.shown = dict(state)
 
